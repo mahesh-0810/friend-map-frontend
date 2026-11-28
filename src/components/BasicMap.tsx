@@ -167,7 +167,7 @@ export default function BasicMap() {
             <Marker 
               key={friend.id} 
               position={[friend.lat,friend.lng]}
-              icon={pinIcon}
+              icon={FriendPinIcon}
             >
               <Popup>
                 <div className="text-sm">
