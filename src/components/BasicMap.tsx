@@ -1,20 +1,26 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { error } from "console";
+import { BlockList } from "net";
  
+// Backend service address
+const API_BASE_URL = "http://localhost:5000/api";
+
 // Define a TypeScript blueprint for a Friend object
+// Matches the UserLocation interface on our Express backend
 interface Friend {
-  id: string;
+  userId: string;
   name: string;
   lat: number;
   lng: number;
-  lastUpdated: string;
   isGhostMode: boolean;
-}
+  expiredAt: number | null;
+  updatedAt: string;
+}   
 
 // Blue Pin For ME
 const pinIcon = new L.Icon({
@@ -30,49 +36,76 @@ const FriendPinIcon = new L.Icon({
   iconAnchor: [12, 41],
 })
 
-// Sample friend data (later, this comes from your Express + PostgreSQL API)
-const INITIAL_FRIENDS: Friend[] = [
-  {
-    id: "f1",
-    name: "Aarav",
-    lat: 28.6358,
-    lng: 77.2245,
-    lastUpdated: "2 mins ago",
-    isGhostMode: false,
-  },
-  {
-    id: "f2",
-    name: "Priya",
-    lat: 28.6262,
-    lng: 77.2090,
-    lastUpdated: "5 mins ago",
-    isGhostMode: false,
-  },
-  {
-    id: "f3",
-    name: "Rohan (Hidden)",
-    lat: 28.6129,
-    lng: 77.2295,
-    lastUpdated: "1 hour ago",
-    isGhostMode: true, // Because this is true, Rohan will NOT appear on the map
-  },
-]
-
 // Helper component that smoothly slides the map camera when coordinates change
 function RecenterMap({ position }: { position: [number, number] }) {
   const map = useMap();
-  map.flyTo(position, 15);
+  map.flyTo(position, 14);
   return null;
 }
 
 export default function BasicMap() {
+  // Temporary user identity (we will replace this with real login/JWT later)
+  const [myUserId] = useState<string>("user_mahesh");
+  const [myName] = useState<string>("Mahesh");
+
   // Store coordinates in React state (starts at New Delhi)
   const [myPosition, setMyPosition] = useState<[number, number]>([28.6315, 77.2167]);
   const [isGhostMode,setIsGhostMode] = useState<boolean>(false);
-  const [friends] =useState<Friend[]>(INITIAL_FRIENDS);
-  const [statusMessage, setStatusMessage] = useState<string>("Click the button to find your location");
+  const [durationMinutes, setDurationMinutes] = useState<number>(60);//Default: 1 hour
+  const [friends,setFriends] = useState<Friend[]>([]);
+  const [statusMessage, setStatusMessage] = useState<string>("Ready");
+
+  // Function to fetch visible friends from express backend
+  const fetchFriends = async () => {
+    try{
+      const response = await fetch(`${API_BASE_URL}/locations/friends?userId=${myUserId}`);
+      const data = await response.json();
+      setFriends(data.friends || []);
+    } catch (error) {
+      console.error("Failed to fetch friends:", error);
+      setStatusMessage("Could not connnect to backend server.")
+    }
+  };
+
+  // Run fetchFriends automatically when the page first loads
+  useEffect(() => {
+    fetchFriends();
+  },[]);
+
+  // Helper function to POST your location & privacy state to Express
+  const syncLocationToBackend =  async (
+    lat: number,
+    lng: number,
+    ghostStatus: boolean,
+    duration: number
+  ) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/locations/me`,{
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          userId: myUserId,
+          name: myName,
+          lat,
+          lng,
+          isGhostMode: ghostStatus,
+          durationMinutes: duration,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error("Server failed to save location");
+      }
+    } catch (error) {
+      console.error(error);
+      setStatusMessage("Error saving Location to server.");
+      return;
+    }
+  };
 
   // Function triggered when the user clicks the button
+   // Grab GPS and send it to the backend
   const handleGetLocation = () => {
     // Block location sharing if Ghost Mode is active
     if(isGhostMode) {
@@ -86,34 +119,33 @@ export default function BasicMap() {
       return;
     }
 
-    setStatusMessage("Locating you...");
+    setStatusMessage("Locating & saving to server...");
     
     // Ask the browser for the user's current position
     navigator.geolocation.getCurrentPosition(
-      (position) => {
+      async (position) => {
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
 
         setMyPosition([lat,lng]);
-        setStatusMessage(`Found you! (${lat.toFixed(4)},${lng.toFixed(4)})`);
+        await syncLocationToBackend(lat,lng,false,durationMinutes);
+        setStatusMessage(`Share with Friends (${durationMinutes === 0 ? "Indefinitely" : `${durationMinutes}m`})`);
       },
       error => {
-        setStatusMessage(`Error: ${error.message}`);
+        setStatusMessage(`GPS Error: ${error.message}`);
       }
     );
   };
   
-  // Toggle Ghost Mode on/off
-  const handleToggleGhostMode = () => {
+  // Toggle Ghost Mode on/off and immediately inform the backend
+  const handleToggleGhostMode = async () => {
     const nextValue = !isGhostMode;
     setIsGhostMode(nextValue);
+    await syncLocationToBackend(myPosition[0], myPosition[1], nextValue, durationMinutes);
     setStatusMessage(
-      nextValue ? "Ghost Mode ON: You are hidden from friends." : "Ghost Mode OFF: Visible to friends."
+      nextValue ? "Ghost Mode ON (Saved to server)" : "Ghost Mode OFF (Visible again)"
     );
   };
-
-  // Filter out any friends who have Ghost Mode enabled
-  const visibleFriends = friends.filter( friend => !friend.isGhostMode);
 
   return (
     <div className="flex w-full max-w-3xl flex-col items-center gap-4">
@@ -126,14 +158,34 @@ export default function BasicMap() {
           Share My Location
         </button>
 
-        {/* Ghost Mode Toggle Button */}
-        <button onClick={handleToggleGhostMode} className={`rounded-lg border px-4 py-2.5 font-medium transition ${isGhostMode ? "border-purple-600 bg-purple-600 text-white" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-100"}`}>
-          {isGhostMode ? "👻 Ghost Mode: ON" : "👁️ Ghost Mode: OFF"}
-        </button>
-      </div>
+      {/* Expiry Timer Dropdown */}
+      <select 
+      value={durationMinutes}
+      onChange={(e) => setDurationMinutes(Number(e.target.value))}
+      disabled={isGhostMode}
+      className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700">
+        <option value={15}>Share for 15 mins</option>
+        <option value={60}>Share for 1 hour</option>
+        <option value={480}>Share for 8 hours</option>
+        <option value={0}>Share Indefinitely</option>
+      </select>
 
+      {/* Ghost Mode Toggle Button */}
+      <button onClick={handleToggleGhostMode} className={`rounded-lg border px-4 py-2.5 font-medium transition ${isGhostMode ? "border-purple-600 bg-purple-600 text-white" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-100"}`}>
+        {isGhostMode ? "👻 Ghost Mode: ON" : "👁️ Ghost Mode: OFF"}
+      </button>
+
+      {/* Manual Refresh Button for Friends */}
+      <button
+      onClick={fetchFriends}
+      className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-100"
+      >
+        🔄 Refresh Friends
+      </button>
+      </div>
+      
       <p className=" text-sm text-gray-600">
-        {statusMessage} • Showing {visibleFriends.length} active friend(s)
+        {statusMessage} • Showing {friends.length} active friend(s)
       </p>
 
       {/* Map Box */}
@@ -157,22 +209,23 @@ export default function BasicMap() {
           {!isGhostMode && (
             <Marker position={myPosition} icon={pinIcon}>
               <Popup>
-                <strong>You</strong> (Visible)
+                <strong>{myName}</strong>(You)
               </Popup>
             </Marker>
           )}
 
           {/* 2. Loop through visibleFriends and render a green marker for each */}
-          {visibleFriends.map(friend => (
+          {/* Friends Fetched from Express Backend */}
+          {friends.map(friend => (
             <Marker 
-              key={friend.id} 
+              key={friend.userId} 
               position={[friend.lat,friend.lng]}
               icon={FriendPinIcon}
             >
               <Popup>
                 <div className="text-sm">
                   <p className="font-bold">{friend.name}</p>
-                  <p className="text-gray-500">Updated {friend.lastUpdated}</p>
+                  <p className="text-gray-500">Updated: {new Date(friend.updatedAt).toLocaleTimeString()}</p>
                 </div>
               </Popup>
           </Marker>
